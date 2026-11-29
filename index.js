@@ -3,6 +3,7 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
+const { jwtVerify } = require("jose");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -24,6 +25,54 @@ app.use(
 
 // Parse JSON bodies with a 1 MB limit.
 app.use(express.json({ limit: "1mb" }));
+
+// JWKS cache for JWT verification (fetched from Better Auth).
+let jwksCache = null;
+let jwksCacheTime = 0;
+
+async function getJwks() {
+  const now = Date.now();
+  if (jwksCache && now - jwksCacheTime < 300000) {
+    return jwksCache;
+  }
+  const res = await fetch(`${process.env.BETTER_AUTH_URL || "http://localhost:3000"}/api/auth/jwks`);
+  if (!res.ok) {
+    throw new Error("Failed to fetch JWKS");
+  }
+  jwksCache = await res.json();
+  jwksCacheTime = now;
+  return jwksCache;
+}
+
+// verifyToken middleware: verifies the Bearer JWT using Better Auth's JWKS.
+// The "sub" claim holds the user id. Sets req.userId.
+async function verifyToken(req, res, next) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({ error: "Missing or invalid Authorization header" });
+  }
+  const token = authHeader.slice(7);
+  try {
+    const { keys } = await getJwks();
+    const { importJWK } = require("jose");
+    const decodedHeader = JSON.parse(Buffer.from(token.split(".")[0], "base64url").toString());
+    const key = keys.find((k) => k.kid === decodedHeader.kid);
+    if (!key) {
+      throw new Error("No matching JWKS key");
+    }
+    const publicKey = await importJWK(key, key.alg || "EdDSA");
+    const { payload } = await jwtVerify(token, publicKey, {
+      algorithms: [key.alg || "EdDSA"],
+      issuer: process.env.BETTER_AUTH_URL,
+      audience: process.env.BETTER_AUTH_URL,
+    });
+    req.userId = payload.sub;
+    next();
+  } catch (err) {
+    console.error("Token verification failed:", err.message);
+    return res.status(401).json({ error: "Invalid or expired token" });
+  }
+}
 
 let db;
 let hotels;
@@ -91,6 +140,11 @@ app.get("/hotels/:id", async (req, res) => {
 // Health check.
 app.get("/", (_req, res) => {
   res.json({ message: "Hotel Booking Server is running" });
+});
+
+// GET /me - verify token and return userId. The "sub" claim holds the user id.
+app.get("/me", verifyToken, async (_req, res) => {
+  res.json({ userId: _req.userId });
 });
 
 // 404 handler for unknown routes.
