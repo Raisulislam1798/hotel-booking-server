@@ -65,6 +65,8 @@ async function verifyToken(req, res, next) {
       algorithms: [key.alg || "EdDSA"],
       issuer: process.env.BETTER_AUTH_URL,
       audience: process.env.BETTER_AUTH_URL,
+      requiredClaims: ["exp", "sub"],
+      clockTolerance: 30,
     });
     req.userId = payload.sub;
     next();
