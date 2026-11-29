@@ -29,6 +29,8 @@ app.use(
 // base64 payload while all other routes keep the small default limit.
 
 // JWKS cache for JWT verification (fetched from Better Auth).
+// The JWKS URL comes from BETTER_AUTH_URL env variable (production URL),
+// never hard-coded localhost.
 let jwksCache = null;
 let jwksCacheTime = 0;
 
@@ -37,7 +39,7 @@ async function getJwks() {
   if (jwksCache && now - jwksCacheTime < 300000) {
     return jwksCache;
   }
-  const res = await fetch(`${process.env.BETTER_AUTH_URL || "http://localhost:3000"}/api/auth/jwks`);
+  const res = await fetch(`${process.env.BETTER_AUTH_URL}/api/auth/jwks`);
   if (!res.ok) {
     throw new Error("Failed to fetch JWKS");
   }
@@ -78,58 +80,69 @@ async function verifyToken(req, res, next) {
   }
 }
 
-let db;
-let hotels;
-let bookings;
-let avatars;
+let client = null;
+let clientPromise = null;
+let db = null;
+let hotels = null;
+let bookings = null;
+let avatars = null;
 
-async function connectDatabase() {
-  const uri = process.env.MONGODB_URI;
-  const dbName = process.env.DB_NAME || "hotel_booking";
-
-  if (!uri) {
-    console.error("MONGODB_URI is not set in .env");
-    process.exit(1);
+// Lazy MongoDB connection: connects on first request and reuses the same
+// client/promise across serverless invocations. Does not crash if the DB
+// is not connected yet; routes call ensureDb() before using collections.
+async function ensureDb() {
+  if (db) return;
+  if (!process.env.MONGODB_URI) {
+    throw new Error("MONGODB_URI is not set");
   }
-
-  const client = new MongoClient(uri, {
-    serverApi: ServerApiVersion.v1,
-  });
-
-  try {
-    await client.connect();
-    await client.db(dbName).command({ ping: 1 });
-    db = client.db(dbName);
-    hotels = db.collection("hotels");
-    bookings = db.collection("bookings");
-    avatars = db.collection("avatars");
-
-    // Indexes (safe to run many times).
-    await bookings.createIndex({ userId: 1, createdAt: -1 });
-    await bookings.createIndex(
-      { userId: 1, hotelId: 1, travelDate: 1 },
-      { unique: true }
-    );
-    await avatars.createIndex({ userId: 1 }, { unique: true });
-
-    console.log("MongoDB connected");
-  } catch (err) {
-    // Log a clear error without the URI or password.
-    console.error("Failed to connect to MongoDB:", err.message);
-    process.exit(1);
+  if (!clientPromise) {
+    clientPromise = (async () => {
+      const c = new MongoClient(process.env.MONGODB_URI, {
+        serverApi: ServerApiVersion.v1,
+      });
+      await c.connect();
+      await c.db(process.env.DB_NAME || "hotel_booking").command({ ping: 1 });
+      client = c;
+      return c;
+    })();
   }
+  const c = await clientPromise;
+  client = c;
+  const database = c.db(process.env.DB_NAME || "hotel_booking");
+  db = database;
+  hotels = db.collection("hotels");
+  bookings = db.collection("bookings");
+  avatars = db.collection("avatars");
+
+  // Indexes (safe to run many times).
+  await bookings.createIndex({ userId: 1, createdAt: -1 });
+  await bookings.createIndex(
+    { userId: 1, hotelId: 1, travelDate: 1 },
+    { unique: true }
+  );
+  await avatars.createIndex({ userId: 1 }, { unique: true });
 }
 
 // All APIs live in this single index.js file.
 
 // GET /hotels - list all hotels, oldest first.
 app.get("/hotels", async (_req, res) => {
+  try {
+    await ensureDb();
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Database unavailable" });
+  }
   const all = await hotels.find({}).sort({ createdAt: 1 }).toArray();
   res.json(all.map((h) => ({ ...h, _id: h._id.toString() })));
 });
 
 // GET /hotels/:id - one hotel.
 app.get("/hotels/:id", async (req, res) => {
+  try {
+    await ensureDb();
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Database unavailable" });
+  }
   const id = req.params.id;
   if (!ObjectId.isValid(id)) {
     return res.status(400).json({ error: "Invalid hotel id" });
@@ -154,6 +167,11 @@ app.get("/me", verifyToken, async (_req, res) => {
 // POST /bookings - create a booking. userId comes only from req.userId (verified token).
 // Any userId in the body is ignored.
 app.post("/bookings", verifyToken, express.json({ limit: "100kb" }), async (req, res) => {
+  try {
+    await ensureDb();
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Database unavailable" });
+  }
   const userId = req.userId;
   const { hotelId, travelDate, paymentOption } = req.body || {};
 
@@ -235,6 +253,11 @@ app.post("/bookings", verifyToken, express.json({ limit: "100kb" }), async (req,
 // GET /my-bookings - the logged-in user's bookings, newest first.
 // userId comes only from req.userId (verified token).
 app.get("/my-bookings", verifyToken, async (req, res) => {
+  try {
+    await ensureDb();
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Database unavailable" });
+  }
   const userId = req.userId;
   const all = await bookings
     .find({ userId })
@@ -252,6 +275,11 @@ app.get("/my-bookings", verifyToken, async (req, res) => {
 // DELETE /bookings/:id - delete only one of the user's own bookings.
 // Filter is { _id, userId: <from token> }. 404 if nothing matches.
 app.delete("/bookings/:id", verifyToken, async (req, res) => {
+  try {
+    await ensureDb();
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Database unavailable" });
+  }
   const id = req.params.id;
   if (!ObjectId.isValid(id)) {
     return res.status(400).json({ error: "Invalid booking id" });
@@ -269,6 +297,11 @@ app.delete("/bookings/:id", verifyToken, async (req, res) => {
 // GET /profile-picture - return the signed-in user's avatar data URL, or null.
 // userId comes only from req.userId (verified token).
 app.get("/profile-picture", verifyToken, async (req, res) => {
+  try {
+    await ensureDb();
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Database unavailable" });
+  }
   const userId = req.userId;
   const avatar = await avatars.findOne({ userId }, { projection: { image: 1, _id: 0 } });
   return res.status(200).json({ image: avatar ? avatar.image : null });
@@ -283,6 +316,11 @@ app.put(
   verifyToken,
   express.json({ limit: "400kb" }),
   async (req, res) => {
+    try {
+      await ensureDb();
+    } catch (err) {
+      return res.status(500).json({ error: err.message || "Database unavailable" });
+    }
     const userId = req.userId;
     const { image } = req.body || {};
 
@@ -348,9 +386,15 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: "Something went wrong" });
 });
 
-// Start the server only after the database is connected.
-connectDatabase().then(() => {
-  app.listen(PORT, () => {
-    console.log(`Server is running on http://localhost:${PORT}`);
+// Start listening only when not on Vercel (Vercel handles the serverless
+// function invocation via the exported app below).
+if (process.env.VERCEL !== "1") {
+  ensureDb().then(() => {
+    app.listen(PORT, () => {
+      console.log(`Server is running on http://localhost:${PORT}`);
+    });
   });
-});
+}
+
+// Export the Express app for Vercel serverless functions.
+module.exports = app;
