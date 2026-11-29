@@ -24,8 +24,9 @@ app.use(
   })
 );
 
-// Parse JSON bodies with a 1 MB limit.
-app.use(express.json({ limit: "1mb" }));
+// JSON body parsing is applied per route (see POST /bookings and
+// PUT /profile-picture) so that the avatar upload can accept a larger
+// base64 payload while all other routes keep the small default limit.
 
 // JWKS cache for JWT verification (fetched from Better Auth).
 let jwksCache = null;
@@ -152,7 +153,7 @@ app.get("/me", verifyToken, async (_req, res) => {
 
 // POST /bookings - create a booking. userId comes only from req.userId (verified token).
 // Any userId in the body is ignored.
-app.post("/bookings", verifyToken, async (req, res) => {
+app.post("/bookings", verifyToken, express.json({ limit: "100kb" }), async (req, res) => {
   const userId = req.userId;
   const { hotelId, travelDate, paymentOption } = req.body || {};
 
@@ -265,13 +266,84 @@ app.delete("/bookings/:id", verifyToken, async (req, res) => {
   return res.status(200).json({ deleted: true });
 });
 
+// GET /profile-picture - return the signed-in user's avatar data URL, or null.
+// userId comes only from req.userId (verified token).
+app.get("/profile-picture", verifyToken, async (req, res) => {
+  const userId = req.userId;
+  const avatar = await avatars.findOne({ userId }, { projection: { image: 1, _id: 0 } });
+  return res.status(200).json({ image: avatar ? avatar.image : null });
+});
+
+// PUT /profile-picture - save or replace the signed-in user's avatar.
+// Body: { image: "data:image/jpeg;base64,..." }. userId comes only from the token.
+// A larger body limit (400 KB) is set for this route only, because base64 is
+// about 33% larger than the raw image. The decoded image is capped at 200 KB.
+app.put(
+  "/profile-picture",
+  verifyToken,
+  express.json({ limit: "400kb" }),
+  async (req, res) => {
+    const userId = req.userId;
+    const { image } = req.body || {};
+
+    if (typeof image !== "string") {
+      return res.status(400).json({ error: "Image is required" });
+    }
+
+    // Allowed MIME types only: JPEG, PNG, WebP. SVG and anything else rejected.
+    const match = image.match(/^data:(image\/jpeg|image\/png|image\/webp);base64,/);
+    if (!match) {
+      return res.status(400).json({ error: "Invalid image type. Only JPEG, PNG and WebP are allowed." });
+    }
+
+    const base64 = image.slice(match[0].length);
+
+    // Strict base64 validation: valid characters only, length is a multiple of 4.
+    if (!base64 || !/^[A-Za-z0-9+\/]+={0,2}$/.test(base64) || base64.length % 4 !== 0) {
+      return res.status(400).json({ error: "Invalid base64 image data" });
+    }
+
+    let buffer;
+    try {
+      buffer = Buffer.from(base64, "base64");
+    } catch {
+      return res.status(400).json({ error: "Invalid base64 image data" });
+    }
+
+    // Decoded size must be at most 200 KB.
+    const maxSize = 200 * 1024;
+    if (buffer.length > maxSize) {
+      return res.status(413).json({ error: "Image too large. Maximum 200 KB." });
+    }
+
+    await avatars.updateOne(
+      { userId },
+      {
+        $set: {
+          image,
+          mimeType: match[1],
+          sizeBytes: buffer.length,
+          updatedAt: new Date(),
+        },
+      },
+      { upsert: true }
+    );
+
+    return res.status(200).json({ saved: true });
+  }
+);
+
 // 404 handler for unknown routes.
 app.use((_req, res) => {
   res.status(404).json({ error: "Not found" });
 });
 
 // Error-handling middleware. Never send stack traces to the client.
+// Body-parser "entity too large" (413) returns a clean JSON error.
 app.use((err, _req, res, _next) => {
+  if (err.status === 413 || err.type === "entity.too.large") {
+    return res.status(413).json({ error: "Request body too large." });
+  }
   console.error(err.message);
   res.status(500).json({ error: "Something went wrong" });
 });
