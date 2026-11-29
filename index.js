@@ -230,6 +230,40 @@ app.post("/bookings", verifyToken, async (req, res) => {
   }
 });
 
+// GET /my-bookings - the logged-in user's bookings, newest first.
+// userId comes only from req.userId (verified token).
+app.get("/my-bookings", verifyToken, async (req, res) => {
+  const userId = req.userId;
+  const all = await bookings
+    .find({ userId })
+    .sort({ createdAt: -1 })
+    .toArray();
+  res.json(
+    all.map((b) => ({
+      ...b,
+      _id: b._id.toString(),
+      hotelId: b.hotelId.toString(),
+    }))
+  );
+});
+
+// DELETE /bookings/:id - delete only one of the user's own bookings.
+// Filter is { _id, userId: <from token> }. 404 if nothing matches.
+app.delete("/bookings/:id", verifyToken, async (req, res) => {
+  const id = req.params.id;
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).json({ error: "Invalid booking id" });
+  }
+  const result = await bookings.deleteOne({
+    _id: new ObjectId(id),
+    userId: req.userId,
+  });
+  if (result.deletedCount === 0) {
+    return res.status(404).json({ error: "Not found" });
+  }
+  return res.status(200).json({ deleted: true });
+});
+
 // 404 handler for unknown routes.
 app.use((_req, res) => {
   res.status(404).json({ error: "Not found" });
