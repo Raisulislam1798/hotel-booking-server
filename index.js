@@ -2,7 +2,7 @@ require("dotenv").config();
 
 const express = require("express");
 const cors = require("cors");
-const { MongoClient, ServerApiVersion } = require("mongodb");
+const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -67,8 +67,26 @@ async function connectDatabase() {
   }
 }
 
-// API routes go here (Phase 2 onwards).
 // All APIs live in this single index.js file.
+
+// GET /hotels - list all hotels, oldest first.
+app.get("/hotels", async (_req, res) => {
+  const all = await hotels.find({}).sort({ createdAt: 1 }).toArray();
+  res.json(all.map((h) => ({ ...h, _id: h._id.toString() })));
+});
+
+// GET /hotels/:id - one hotel.
+app.get("/hotels/:id", async (req, res) => {
+  const id = req.params.id;
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).json({ error: "Invalid hotel id" });
+  }
+  const hotel = await hotels.findOne({ _id: new ObjectId(id) });
+  if (!hotel) {
+    return res.status(404).json({ error: "Hotel not found" });
+  }
+  res.json({ ...hotel, _id: hotel._id.toString() });
+});
 
 // Health check.
 app.get("/", (_req, res) => {
