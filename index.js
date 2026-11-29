@@ -149,6 +149,87 @@ app.get("/me", verifyToken, async (_req, res) => {
   res.json({ userId: _req.userId });
 });
 
+// POST /bookings - create a booking. userId comes only from req.userId (verified token).
+// Any userId in the body is ignored.
+app.post("/bookings", verifyToken, async (req, res) => {
+  const userId = req.userId;
+  const { hotelId, travelDate, paymentOption } = req.body || {};
+
+  // Validate hotelId: must be a valid ObjectId and the hotel must exist.
+  if (!hotelId || typeof hotelId !== "string" || !ObjectId.isValid(hotelId)) {
+    return res.status(400).json({ error: "Invalid hotel id" });
+  }
+  const hotel = await hotels.findOne({ _id: new ObjectId(hotelId) });
+  if (!hotel) {
+    return res.status(404).json({ error: "Hotel not found" });
+  }
+
+  // Validate travelDate: real YYYY-MM-DD date, not in the past.
+  // Accept today and "yesterday in UTC" onward to avoid time-zone problems.
+  if (
+    !travelDate ||
+    typeof travelDate !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(travelDate)
+  ) {
+    return res.status(400).json({ error: "travelDate must be YYYY-MM-DD" });
+  }
+  const parts = travelDate.split("-").map(Number);
+  const travelObj = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  if (
+    travelObj.getUTCFullYear() !== parts[0] ||
+    travelObj.getUTCMonth() !== parts[1] - 1 ||
+    travelObj.getUTCDate() !== parts[2]
+  ) {
+    return res.status(400).json({ error: "Invalid travel date" });
+  }
+  const todayUtc = new Date();
+  todayUtc.setUTCHours(0, 0, 0, 0);
+  const yesterdayUtc = new Date(todayUtc);
+  yesterdayUtc.setUTCDate(todayUtc.getUTCDate() - 1);
+  if (travelObj < yesterdayUtc) {
+    return res.status(400).json({ error: "Travel date cannot be in the past" });
+  }
+
+  // Validate paymentOption.
+  if (paymentOption !== "pay_now" && paymentOption !== "pay_later") {
+    return res.status(400).json({ error: "Invalid payment option" });
+  }
+
+  const bookingDoc = {
+    userId,
+    hotelId: new ObjectId(hotelId),
+    hotelSnapshot: {
+      name: hotel.name,
+      imageUrl: hotel.imageUrl,
+      city: hotel.city,
+      country: hotel.country,
+      pricePerNight: hotel.pricePerNight,
+      currency: hotel.currency,
+    },
+    travelDate,
+    paymentOption,
+    status: "confirmed",
+    createdAt: new Date(),
+  };
+
+  try {
+    const result = await bookings.insertOne(bookingDoc);
+    const booking = {
+      ...bookingDoc,
+      _id: result.insertedId.toString(),
+      hotelId: hotelId,
+    };
+    return res.status(201).json(booking);
+  } catch (err) {
+    if (err.code === 11000) {
+      return res
+        .status(409)
+        .json({ error: "You already booked this hotel for that date." });
+    }
+    throw err;
+  }
+});
+
 // 404 handler for unknown routes.
 app.use((_req, res) => {
   res.status(404).json({ error: "Not found" });
