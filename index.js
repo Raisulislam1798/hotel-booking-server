@@ -10,7 +10,13 @@ const PORT = process.env.PORT || 5000;
 // CORS: allow only the client origin. Authorization header is allowed.
 app.use(
   cors({
-    origin: process.env.CLIENT_URL,
+    origin: (origin, callback) => {
+      if (origin === process.env.CLIENT_URL) {
+        callback(null, process.env.CLIENT_URL);
+      } else {
+        callback(null, false);
+      }
+    },
     methods: ["GET", "POST", "PUT", "DELETE"],
     allowedHeaders: ["Content-Type", "Authorization"],
   })
@@ -61,9 +67,28 @@ async function connectDatabase() {
   }
 }
 
-connectDatabase();
-
-// TODO: API routes go here (Phase 2 onwards).
+// API routes go here (Phase 2 onwards).
 // All APIs live in this single index.js file.
 
-// TODO: 404 handler and error-handling middleware (Phase 1 Part 3).
+// Health check.
+app.get("/", (_req, res) => {
+  res.json({ message: "Hotel Booking Server is running" });
+});
+
+// 404 handler for unknown routes.
+app.use((_req, res) => {
+  res.status(404).json({ error: "Not found" });
+});
+
+// Error-handling middleware. Never send stack traces to the client.
+app.use((err, _req, res, _next) => {
+  console.error(err.message);
+  res.status(500).json({ error: "Something went wrong" });
+});
+
+// Start the server only after the database is connected.
+connectDatabase().then(() => {
+  app.listen(PORT, () => {
+    console.log(`Server is running on http://localhost:${PORT}`);
+  });
+});
