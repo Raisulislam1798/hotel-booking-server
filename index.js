@@ -3,7 +3,15 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
-const { jwtVerify } = require("jose");
+
+// jose is ESM-only; load it once with a dynamic import and cache it.
+let joseModule = null;
+async function getJose() {
+  if (!joseModule) {
+    joseModule = await import("jose");
+  }
+  return joseModule;
+}
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -57,8 +65,9 @@ async function verifyToken(req, res, next) {
   }
   const token = authHeader.slice(7);
   try {
+    const jose = await getJose();
     const { keys } = await getJwks();
-    const { importJWK } = require("jose");
+    const { importJWK, jwtVerify } = jose;
     const decodedHeader = JSON.parse(Buffer.from(token.split(".")[0], "base64url").toString());
     const key = keys.find((k) => k.kid === decodedHeader.kid);
     if (!key) {
