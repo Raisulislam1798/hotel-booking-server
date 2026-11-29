@@ -2,6 +2,7 @@ require("dotenv").config();
 
 const express = require("express");
 const cors = require("cors");
+const { MongoClient, ServerApiVersion } = require("mongodb");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -18,8 +19,49 @@ app.use(
 // Parse JSON bodies with a 1 MB limit.
 app.use(express.json({ limit: "1mb" }));
 
-// TODO: MongoDB connection goes here (Phase 1 Part 2).
-// Collections: hotels, bookings, avatars.
+let db;
+let hotels;
+let bookings;
+let avatars;
+
+async function connectDatabase() {
+  const uri = process.env.MONGODB_URI;
+  const dbName = process.env.DB_NAME || "hotel_booking";
+
+  if (!uri) {
+    console.error("MONGODB_URI is not set in .env");
+    process.exit(1);
+  }
+
+  const client = new MongoClient(uri, {
+    serverApi: ServerApiVersion.v1,
+  });
+
+  try {
+    await client.connect();
+    await client.db(dbName).command({ ping: 1 });
+    db = client.db(dbName);
+    hotels = db.collection("hotels");
+    bookings = db.collection("bookings");
+    avatars = db.collection("avatars");
+
+    // Indexes (safe to run many times).
+    await bookings.createIndex({ userId: 1, createdAt: -1 });
+    await bookings.createIndex(
+      { userId: 1, hotelId: 1, travelDate: 1 },
+      { unique: true }
+    );
+    await avatars.createIndex({ userId: 1 }, { unique: true });
+
+    console.log("MongoDB connected");
+  } catch (err) {
+    // Log a clear error without the URI or password.
+    console.error("Failed to connect to MongoDB:", err.message);
+    process.exit(1);
+  }
+}
+
+connectDatabase();
 
 // TODO: API routes go here (Phase 2 onwards).
 // All APIs live in this single index.js file.
